@@ -5789,6 +5789,23 @@ async function createOrResumeRunwayScene({
 // 🎬 RUNWAY - IMAGE TO VIDEO
 // =========================
 
+app.get("/video/status/:requestId", async (req, res) => {
+  try {
+    const user = await requireFirebaseUser(req, res);
+    if (!user) return;
+    const id = req.params.requestId;
+    if (!/^[a-zA-Z0-9_-]{8,128}$/.test(id)) return res.status(400).json({error: "Identifiant invalide"});
+    const snap = await adminDb.collection("videoGenerations").doc(id).get();
+    if (!snap.exists || snap.data().uid !== user.uid) return res.status(404).json({code: "VIDEO_GENERATION_NOT_FOUND"});
+    const g = snap.data();
+    res.set("Cache-Control", "no-store");
+    return res.json({generationId: id, status: g.status, pending: Boolean(g.processingLock?.id), model: g.model, completedScenes: g.completedScenes || 0, sceneCount: g.sceneCount, finalVideoUrl: g.status === "completed" ? g.finalVideoUrl || null : null});
+  } catch (error) {
+    console.error("Erreur statut vidéo :", error);
+    return res.status(500).json({error: "Statut vidéo indisponible"});
+  }
+});
+
 app.post(
   "/video",
   async (req, res) => {
@@ -6783,12 +6800,18 @@ else {
 
       
 if (error?.code === "VIDEO_GENERATION_LOCKED") {
-  return res.status(409).json({
+  // Une seconde requête ne signifie pas un échec de la génération initiale.
+  // HTTP 202 indique que le traitement existe déjà, sans nouvelle tâche payante.
+  const current = generationRef ? await generationRef.get() : null;
+  const generation = current?.exists ? current.data() : {};
+  return res.status(202).json({
     success: false,
     pending: true,
     code: "VIDEO_GENERATION_LOCKED",
-    error: "Cette vidéo est déjà en cours de génération.",
+    message: "La génération vidéo est toujours en cours.",
     generationId: generationRef?.id || null,
+    completedScenes: generation.completedScenes || 0,
+    sceneCount: generation.sceneCount || null,
   });
 }
 

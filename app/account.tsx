@@ -125,6 +125,7 @@ export default function AccountScreen() {
   }
 
   async function handleSaveReminderTime() {
+    if (reminderSaving) return;
     const hour = Number(reminderHourInput);
     const minute = Number(reminderMinuteInput);
     if (
@@ -190,7 +191,9 @@ const buildVersion = Application.nativeBuildVersion ?? "-";
           setLoadingProfile(true);
         }
         const firestoreProfile = await getUserProfile(currentUser.uid);
-        setProfile(firestoreProfile);
+        if (auth.currentUser?.uid === currentUser.uid) {
+          setProfile(firestoreProfile);
+        }
       } catch (error) {
         console.log("Erreur chargement profil :", error);
         Alert.alert(
@@ -202,7 +205,7 @@ const buildVersion = Application.nativeBuildVersion ?? "-";
         setRefreshing(false);
       }
     },
-    []
+    [t.account.profileLoadImpossible, t.account.profileLoadError]
   );
   useFocusEffect(
     useCallback(() => {
@@ -441,10 +444,12 @@ function handleLogout() {
     if (!value) {
       return emptyText;
     }
-    const date = new Date(
-  value as string | number | Date
-);
-    if (Number.isNaN(date.getTime())) {
+    const date = value instanceof Date
+      ? value
+      : typeof value === "string" || typeof value === "number"
+        ? new Date(value)
+        : null;
+    if (!date || Number.isNaN(date.getTime())) {
       return emptyText;
     }
     return date.toLocaleString(locale, {

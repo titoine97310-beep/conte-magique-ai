@@ -1034,18 +1034,46 @@ function closeVideoModal() {
         }
       );
 
-      const response = await fetch(VIDEO_URL, {
-        method: "POST",
-
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-
+      async function readStatus() {
+        const freshToken = await user!.getIdToken();
+        const result = await fetch(`${VIDEO_URL}/status/${encodeURIComponent(pending!.generationId || pending!.requestId)}`, {
+          headers: { Authorization: `Bearer ${freshToken}` },
+        });
+        if (result.status === 404) return null;
+        if (!result.ok) throw new Error("Statut vidéo temporairement indisponible.");
+        return await result.json();
+      }
+      async function waitForVideo() {
+        for (let attempt = 0; attempt < 180; attempt++) {
+          let status: any;
+          try { status = await readStatus(); } catch { status = null; }
+          if (status?.status === "completed" && status.finalVideoUrl) return status;
+          if (status && !status.pending) throw new Error("Traitement arrêté. Reprends la même génération avec le bouton de création.");
+          await new Promise(resolve => setTimeout(resolve, 10000));
+        }
+        throw new Error("La vidéo n'est pas encore disponible. La demande reste conservée.");
+      }
+      const initial = await readStatus();
+      const model = initial?.model || "seedance2_5";
+      let data: any;
+      let responseOk = true;
+      if (initial?.status === "completed" && initial.finalVideoUrl) {
+        data = initial;
+      } else if (initial?.pending) {
+        data = await waitForVideo();
+      } else if (initial?.status === "refunded") {
+        data = { code: "VIDEO_GENERATION_REFUNDED", error: "Génération remboursée." };
+        responseOk = false;
+      } else {
+        let response: Response | undefined;
+        try {
+          response = await fetch(VIDEO_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           requestId: pending.requestId,
           generationId:
-            pending.generationId || undefined,
+            initial?.status === "partial" ? initial.generationId : undefined,
 
           images,
 
@@ -1065,24 +1093,19 @@ function closeVideoModal() {
 
           language,
 
-          videoModel: "gen4_turbo",
+          videoModel: model,
         }),
       });
 
-      // Le backend renvoie normalement du JSON.
-      // On protège quand même l'application contre une réponse vide
-      // ou une page d'erreur non JSON.
-      const responseText = await response.text();
-
-      let data: any = {};
-
-      if (responseText) {
-        try {
-          data = JSON.parse(responseText);
         } catch {
-          data = {
-            error: responseText,
-          };
+          // Réponse perdue : lecture seule, jamais de nouveau POST automatique.
+        }
+        if (!response || response.status === 202 || [502, 503, 504].includes(response.status)) {
+          data = await waitForVideo();
+        } else {
+          responseOk = response.ok;
+          const responseText = await response.text();
+          try { data = JSON.parse(responseText); } catch { data = { error: responseText }; }
         }
       }
 
@@ -1110,7 +1133,7 @@ function closeVideoModal() {
         );
       }
 
-      if (!response.ok) {
+      if (!responseOk) {
         // Ces cas terminent définitivement la tentative :
         // aucun crédit disponible ou génération annulée/remboursée.
         // On supprime donc l'identifiant local pour permettre une
@@ -1502,7 +1525,7 @@ async function stopVoice() {
 ) : null}
 
 <Text style={styles.videoModalText}>
-  {t.player.estimatedDuration} {scenes.length * 5} {t.player.seconds}
+  {language === "fr" ? "Durée adaptée à la narration" : language === "en" ? "Duration follows narration" : "Duración adaptada a la narración"}
 </Text>
 
 <Text style={styles.videoCreditText}>
